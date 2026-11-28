@@ -2,7 +2,7 @@
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,7 @@ from memory.conversation_manager import (
 from tasks.task_manager import get_tasks
 
 from api.assistant_service import process_message
+from voice.listener import transcribe_audio
 
 
 @asynccontextmanager
@@ -44,6 +45,7 @@ app.add_middleware(
         "http" + "://" + "127.0.0.1:5173",
         "http" + "://" + "localhost:5174",
         "http" + "://" + "127.0.0.1:5174",
+        "tauri" + "://" + "localhost",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -167,3 +169,52 @@ def conversation_messages(
         session_id,
         limit=limit,
     )
+
+@app.post("/api/transcribe")
+async def transcribe(request: UploadFile = File(...)):
+    """Transcribe WAV audio received from the desktop frontend."""
+
+    if request.content_type not in {
+        "audio/wav",
+        "audio/x-wav",
+        "audio/wave",
+        "application/octet-stream",
+    }:
+        raise HTTPException(
+            status_code=415,
+            detail="Please upload WAV audio.",
+        )
+
+    audio_bytes = await request.read()
+
+    if not audio_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="Audio recording is empty.",
+        )
+
+    if len(audio_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail="Audio recording exceeds the 10 MB limit.",
+        )
+
+    try:
+        transcript = transcribe_audio(audio_bytes)
+
+        return {
+            "transcript": transcript,
+            "language": "en",
+        }
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        ) from error
+
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=503,
+            detail=str(error),
+        ) from error

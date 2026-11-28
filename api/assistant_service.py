@@ -7,7 +7,11 @@ The API maintains independent conversational context for each session.
 import re
 from threading import RLock
 
-from agent.brain import understand_command, answer_from_history
+from agent.brain import (
+    understand_command,
+    answer_from_history,
+    answer_conversation,
+)
 from agent.router import process_intent
 
 from memory.database import (
@@ -451,9 +455,14 @@ def process_message(message, session_id=None):
                 ),
             }
 
-    # 9. History or normal router execution.
+    # 9. History, conversation, or normal router execution.
     if intent == "HISTORY_QUERY":
         response = answer_from_history(
+            message,
+            conversation_history,
+        )
+    elif intent == "CONVERSATION":
+        response = answer_conversation(
             message,
             conversation_history,
         )

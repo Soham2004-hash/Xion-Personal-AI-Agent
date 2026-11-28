@@ -142,3 +142,55 @@ def listen() -> str:
 
         print(f"RECOGNITION ERROR: {e}")
         return ""
+
+# ============================================================
+# TRANSCRIBE AUDIO RECEIVED FROM THE XION DESKTOP APP
+# ============================================================
+
+def transcribe_audio(audio_bytes: bytes) -> str:
+    """
+    Transcribe WAV audio captured by the desktop frontend.
+
+    Uses the existing Google recognition service and language
+    fallback without opening the Python microphone.
+    """
+
+    import io
+
+    if not audio_bytes:
+        return ""
+
+    audio_recognizer = sr.Recognizer()
+
+    try:
+        with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
+            audio = audio_recognizer.record(source)
+
+    except (ValueError, OSError) as error:
+        raise ValueError("Invalid or unsupported audio file.") from error
+
+    languages = ["en-IN", "en-US", "en-GB"]
+
+    for language in languages:
+        try:
+            print(f"Transcribing desktop audio using {language}")
+
+            query = audio_recognizer.recognize_google(
+                audio,
+                language=language
+            )
+
+            if query and query.strip():
+                result = query.strip().lower()
+                print(f"DESKTOP VOICE: {result}")
+                return result
+
+        except sr.UnknownValueError:
+            print(f"Could not understand using {language}")
+
+        except sr.RequestError as error:
+            raise RuntimeError(
+                f"Speech recognition service unavailable: {error}"
+            ) from error
+
+    return ""

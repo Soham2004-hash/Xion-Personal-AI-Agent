@@ -1,23 +1,71 @@
 import { useEffect, useRef, useState } from 'react'
+
 import { Mic, MicOff, Loader2, Volume2 } from 'lucide-react'
+
 import RobotAvatar from '../components/RobotAvatar'
 
 const API_URL = 'http' + '://' + '127.0.0.1:8000'
 
+function encodeWav(samples, sampleRate) {
+  const buffer = new ArrayBuffer(44 + samples.length * 2)
+  const view = new DataView(buffer)
+
+  function writeString(offset, value) {
+    for (let i = 0; i < value.length; i++) {
+      view.setUint8(offset + i, value.charCodeAt(i))
+    }
+  }
+
+  writeString(0, 'RIFF')
+  view.setUint32(4, 36 + samples.length * 2, true)
+  writeString(8, 'WAVE')
+  writeString(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  writeString(36, 'data')
+  view.setUint32(40, samples.length * 2, true)
+
+  let offset = 44
+
+  for (let i = 0; i < samples.length; i++) {
+    const sample = Math.max(-1, Math.min(1, samples[i]))
+    const value = sample < 0 ? sample * 32768 : sample * 32767
+    view.setInt16(offset, value, true)
+    offset += 2
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' })
+}
+
 function Dashboard() {
   const [status, setStatus] = useState('idle')
   const [sessionId, setSessionId] = useState(null)
+
   const [lastResponse, setLastResponse] = useState(
     'Click Start and talk to me.'
   )
+
   const [error, setError] = useState('')
 
-  const recognitionRef = useRef(null)
   const listeningRef = useRef(false)
   const busyRef = useRef(false)
   const sessionRef = useRef(null)
-  const restartTimerRef = useRef(null)
   const mountedRef = useRef(true)
+
+  const streamRef = useRef(null)
+  const audioContextRef = useRef(null)
+  const sourceRef = useRef(null)
+  const processorRef = useRef(null)
+  const muteRef = useRef(null)
+
+  const audioBuffersRef = useRef([])
+  const speechStartedRef = useRef(false)
+  const silenceFramesRef = useRef(0)
 
   useEffect(() => {
     mountedRef.current = true
@@ -27,35 +75,48 @@ function Dashboard() {
       listeningRef.current = false
       busyRef.current = false
 
-      clearTimeout(restartTimerRef.current)
-
-      if (recognitionRef.current) {
-        recognitionRef.current.onend = null
-        recognitionRef.current.abort()
-        recognitionRef.current = null
-      }
-
+      stopMicrophone()
       window.speechSynthesis?.cancel()
     }
   }, [])
 
-  function stopRecognition() {
-    clearTimeout(restartTimerRef.current)
+  function stopMicrophone() {
+    if (processorRef.current) {
+      processorRef.current.onaudioprocess = null
+      processorRef.current.disconnect()
+      processorRef.current = null
+    }
 
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop()
-      } catch {
-        // Recognition may already have stopped.
+    sourceRef.current?.disconnect()
+    sourceRef.current = null
+
+    muteRef.current?.disconnect()
+    muteRef.current = null
+
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop())
+      streamRef.current = null
+    }
+
+    if (audioContextRef.current) {
+      const context = audioContextRef.current
+      audioContextRef.current = null
+
+      if (context.state !== 'closed') {
+        context.close().catch(console.error)
       }
     }
+
+    audioBuffersRef.current = []
+    speechStartedRef.current = false
+    silenceFramesRef.current = 0
   }
 
   function stopVoiceMode() {
     listeningRef.current = false
     busyRef.current = false
 
-    stopRecognition()
+    stopMicrophone()
     window.speechSynthesis?.cancel()
 
     if (mountedRef.current) {
@@ -68,118 +129,307 @@ function Dashboard() {
   function startListening() {
     if (!listeningRef.current || busyRef.current) return
 
-    const SpeechRecognition =
-      window.SpeechRecognition ||
-      window.webkitSpeechRecognition
+    audioBuffersRef.current = []
+    speechStartedRef.current = false
+    silenceFramesRef.current = 0
 
-    if (!SpeechRecognition) {
-      setError('Speech recognition is unavailable. Please use Chrome.')
-      setStatus('error')
-      listeningRef.current = false
+    if (mountedRef.current) {
+      setStatus('listening')
+      setError('')
+    }
+  }
+
+  function finishRecording() {
+    if (
+      !listeningRef.current ||
+      busyRef.current ||
+      !speechStartedRef.current
+    ) {
       return
     }
 
+    busyRef.current = true
+
+    const buffers = audioBuffersRef.current
+    const sampleRate = audioContextRef.current?.sampleRate || 16000
+
+    audioBuffersRef.current = []
+    speechStartedRef.current = false
+    silenceFramesRef.current = 0
+
+    const totalLength = buffers.reduce(
+      (total, buffer) => total + buffer.length,
+      0
+    )
+
+    if (totalLength < sampleRate * 0.25) {
+      busyRef.current = false
+      startListening()
+      return
+    }
+
+    const samples = new Float32Array(totalLength)
+    let offset = 0
+
+    for (const buffer of buffers) {
+      samples.set(buffer, offset)
+      offset += buffer.length
+    }
+
+    if (mountedRef.current) {
+      setStatus('thinking')
+      setLastResponse('Processing your voice command...')
+    }
+
+    const wavBlob = encodeWav(samples, sampleRate)
+    transcribeRecording(wavBlob)
+  }
+
+  async function transcribeRecording(wavBlob) {
     try {
-      const recognition = new SpeechRecognition()
+      const formData = new FormData()
 
-      recognition.lang = 'en-IN'
-      recognition.continuous = false
-      recognition.interimResults = false
-      recognition.maxAlternatives = 1
+      formData.append('request', wavBlob, 'recording.wav')
 
-      recognition.onstart = () => {
-        if (mountedRef.current) {
-          setStatus('listening')
-          setError('')
-        }
+      const response = await fetch(`${API_URL}/api/transcribe`, {
+        method: 'POST',
+        body: formData
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.detail || 'Audio transcription failed.')
       }
 
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript.trim()
+      const transcript = (data.transcript || '').trim()
 
-        if (!transcript || busyRef.current) return
+      if (!transcript) {
+        busyRef.current = false
 
-        const command = transcript
-          .toLowerCase()
-          .replace(/[.!?,]/g, '')
-          .trim()
+        if (listeningRef.current) {
+          startListening()
+        }
 
-        const stopCommands = [
-          'stop',
-          'stop listening',
-          'xion stop',
-          'xion stop listening',
-          'stop voice',
-          'stop voice mode',
-          'xion stop voice mode',
-          'go to sleep',
-          'xion go to sleep',
-          'sleep xion',
-          'turn off listening',
-          'turn off voice',
-          'turn off voice mode',
-          'disable voice mode',
-          'switch off voice mode'
-        ]
+        return
+      }
 
-        if (stopCommands.includes(command)) {
-          listeningRef.current = false
-          busyRef.current = true
+      const command = transcript
+        .toLowerCase()
+        .replace(/[.!?,]/g, '')
+        .trim()
 
+      const stopCommands = [
+        'stop',
+        'stop listening',
+        'xion stop',
+        'xion stop listening',
+        'stop voice',
+        'stop voice mode',
+        'xion stop voice mode',
+        'go to sleep',
+        'xion go to sleep',
+        'sleep xion',
+        'turn off listening',
+        'turn off voice',
+        'turn off voice mode',
+        'disable voice mode',
+        'switch off voice mode'
+      ]
+
+      if (stopCommands.includes(command)) {
+        listeningRef.current = false
+        busyRef.current = true
+
+        if (mountedRef.current) {
           setStatus('speaking')
           setLastResponse('Stopping voice mode.')
-
-          const utterance = new SpeechSynthesisUtterance(
-            'Okay. I am stopping voice mode.'
-          )
-
-          utterance.lang = 'en-IN'
-          utterance.onend = stopVoiceMode
-          utterance.onerror = stopVoiceMode
-
-          window.speechSynthesis.cancel()
-          window.speechSynthesis.speak(utterance)
-          return
         }
 
-        busyRef.current = true
-        stopRecognition()
-        processVoiceMessage(transcript)
+        const utterance = new SpeechSynthesisUtterance(
+          'Okay. I am stopping voice mode.'
+        )
+
+        utterance.lang = 'en-IN'
+        utterance.onend = stopVoiceMode
+        utterance.onerror = stopVoiceMode
+
+        window.speechSynthesis.cancel()
+        window.speechSynthesis.speak(utterance)
+        return
       }
 
-      recognition.onerror = (event) => {
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          listeningRef.current = false
+      processVoiceMessage(transcript)
 
-          if (mountedRef.current) {
-            setStatus('error')
-            setError('Microphone access denied. Allow microphone access in Chrome.')
-          }
-        }
+    } catch (err) {
+      console.error('XION transcription error:', err)
+
+      if (mountedRef.current) {
+        setError(err.message || 'Unable to transcribe your voice.')
+        setLastResponse('I could not process that recording.')
       }
 
-      recognition.onend = () => {
-        if (recognitionRef.current === recognition) {
-          recognitionRef.current = null
+      speakResponse(
+        'I am having trouble understanding your voice. Please try again.'
+      )
+    }
+  }
+
+  function setupAudioProcessing(stream, audioContext) {
+    const source = audioContext.createMediaStreamSource(stream)
+
+    const processor = audioContext.createScriptProcessor(
+      4096,
+      1,
+      1
+    )
+
+    const mute = audioContext.createGain()
+    mute.gain.value = 0
+
+    processor.onaudioprocess = (event) => {
+      if (!listeningRef.current || busyRef.current) return
+
+      const input = event.inputBuffer.getChannelData(0)
+      const frame = new Float32Array(input)
+
+      let sum = 0
+
+      for (let i = 0; i < input.length; i++) {
+        sum += input[i] * input[i]
+      }
+
+      const rms = Math.sqrt(sum / input.length)
+      const speechThreshold = 0.015
+
+      if (rms > speechThreshold) {
+        speechStartedRef.current = true
+        silenceFramesRef.current = 0
+      } else if (speechStartedRef.current) {
+        silenceFramesRef.current += input.length
+      }
+
+      if (speechStartedRef.current) {
+        audioBuffersRef.current.push(frame)
+      }
+
+      const silenceLimit = audioContext.sampleRate * 1.1
+      const recordingLimit = audioContext.sampleRate * 15
+
+      const recordedLength = audioBuffersRef.current.reduce(
+        (total, item) => total + item.length,
+        0
+      )
+
+      if (
+        speechStartedRef.current &&
+        (
+          silenceFramesRef.current >= silenceLimit ||
+          recordedLength >= recordingLimit
+        )
+      ) {
+        finishRecording()
+      }
+    }
+
+    source.connect(processor)
+    processor.connect(mute)
+    mute.connect(audioContext.destination)
+
+    sourceRef.current = source
+    processorRef.current = processor
+    muteRef.current = mute
+  }
+
+  async function toggleVoiceMode() {
+    if (listeningRef.current) {
+      stopVoiceMode()
+      return
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError(
+        'Microphone capture is unavailable. Check the desktop app permissions.'
+      )
+      setStatus('error')
+      return
+    }
+
+    window.speechSynthesis?.cancel()
+
+    sessionRef.current = null
+    setSessionId(null)
+    setError('')
+    setLastResponse('Requesting microphone access...')
+
+    busyRef.current = false
+    listeningRef.current = true
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
         }
+      })
+
+      if (!listeningRef.current || !mountedRef.current) {
+        stream.getTracks().forEach(track => track.stop())
+        return
+      }
+
+      streamRef.current = stream
+
+      const AudioContextClass =
+        window.AudioContext || window.webkitAudioContext
+
+      if (!AudioContextClass) {
+        throw new Error('Web Audio is not supported by this desktop runtime.')
+      }
+
+      const audioContext = new AudioContextClass()
+      audioContextRef.current = audioContext
+
+      await audioContext.resume()
+
+      if (!listeningRef.current || !mountedRef.current) {
+        stopMicrophone()
+        return
+      }
+
+      setupAudioProcessing(stream, audioContext)
+
+      if (mountedRef.current) {
+        setLastResponse('Listening... Speak naturally.')
+      }
+
+      startListening()
+
+    } catch (err) {
+      console.error('XION microphone error:', err)
+
+      listeningRef.current = false
+      busyRef.current = false
+
+      stopMicrophone()
+
+      if (mountedRef.current) {
+        setStatus('error')
 
         if (
-          listeningRef.current &&
-          !busyRef.current &&
-          mountedRef.current
+          err.name === 'NotAllowedError' ||
+          err.name === 'PermissionDeniedError'
         ) {
-          restartTimerRef.current = setTimeout(() => {
-            startListening()
-          }, 500)
+          setError(
+            'Microphone permission denied. Allow XION microphone access in macOS System Settings.'
+          )
+        } else if (err.name === 'NotFoundError') {
+          setError('No microphone was found on this device.')
+        } else {
+          setError(err.message || 'Could not initialize the microphone.')
         }
-      }
-
-      recognitionRef.current = recognition
-      recognition.start()
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(err.message || 'Could not start microphone.')
-        setStatus('error')
       }
     }
   }
@@ -220,6 +470,7 @@ function Dashboard() {
       }
 
       speakResponse(data.response)
+
     } catch (err) {
       console.error('XION voice error:', err)
 
@@ -231,7 +482,9 @@ function Dashboard() {
         setLastResponse(message)
       }
 
-      speakResponse('I am having trouble connecting to my assistant backend.')
+      speakResponse(
+        'I am having trouble connecting to my assistant backend.'
+      )
     }
   }
 
@@ -249,6 +502,7 @@ function Dashboard() {
     window.speechSynthesis.cancel()
 
     const utterance = new SpeechSynthesisUtterance(text)
+
     utterance.lang = 'en-IN'
     utterance.rate = 1
     utterance.pitch = 1
@@ -280,31 +534,6 @@ function Dashboard() {
     }
 
     window.speechSynthesis.speak(utterance)
-  }
-
-  function toggleVoiceMode() {
-    if (listeningRef.current) {
-      stopVoiceMode()
-      return
-    }
-
-    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
-      setError('Please use Google Chrome for voice recognition.')
-      setStatus('error')
-      return
-    }
-
-    window.speechSynthesis?.cancel()
-
-    sessionRef.current = null
-    setSessionId(null)
-    setError('')
-    setLastResponse('Listening...')
-
-    busyRef.current = false
-    listeningRef.current = true
-
-    startListening()
   }
 
   const isSpeaking = status === 'speaking'

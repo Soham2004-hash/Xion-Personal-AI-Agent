@@ -25,6 +25,7 @@ VALID_INTENTS = {
     "REMEMBER",
     "RECALL_MEMORY",
     "HISTORY_QUERY",
+    "CONVERSATION",
     "ADD_TASK",
     "SHOW_TASKS",
     "GET_NEXT_TASK",
@@ -264,6 +265,84 @@ def answer_from_history(user_query, conversation_history):
         )
 
 
+def answer_conversation(user_query, conversation_history=None):
+    """Generate a natural-language response to an everyday conversation."""
+
+    if not isinstance(user_query, str) or not user_query.strip():
+        return "What would you like to talk about?"
+
+    history_lines = []
+
+    if isinstance(conversation_history, list):
+        for message in conversation_history[-12:]:
+            if not isinstance(message, dict):
+                continue
+
+            role = message.get("role")
+            content = message.get("content")
+
+            if role not in {"user", "assistant"}:
+                continue
+
+            if isinstance(content, str) and content.strip():
+                history_lines.append(
+                    f"{role.upper()}: {content.strip()[:1000]}"
+                )
+
+    conversation_context = (
+        "\\n".join(history_lines)
+        if history_lines
+        else "No earlier conversation is available."
+    )
+
+    system_prompt = (
+        "You are XION, a helpful personal AI assistant. "
+        "Respond naturally to everyday questions, requests for advice, "
+        "opinions, and casual conversation. "
+        "Be friendly, thoughtful, practical, and concise. "
+        "Use the supplied conversation history when it is relevant, "
+        "but do not invent personal facts about the user. "
+        "Do not claim to have performed actions you have not performed. "
+        "For questions involving sleep, health, safety, or wellbeing, "
+        "give sensible general guidance and avoid pretending to be a doctor. "
+        "Answer the user's actual question instead of treating it as a command."
+    )
+
+    try:
+        response = ollama.chat(
+            model=MODEL_NAME,
+            messages=[
+                {
+                    "role": "system",
+                    "content": system_prompt,
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "RECENT CONVERSATION:\\n"
+                        f"{conversation_context}\\n\\n"
+                        "CURRENT MESSAGE:\\n"
+                        f"{user_query.strip()}"
+                    ),
+                },
+            ],
+        )
+
+        answer = response["message"]["content"]
+
+        if isinstance(answer, str) and answer.strip():
+            return answer.strip()
+
+        return "I couldn't come up with a response. Could you ask me another way?"
+
+    except Exception as error:
+        print(f"CONVERSATION ANSWER ERROR: {error}")
+        return (
+            "I'm having trouble responding right now. "
+            "Please try again in a moment."
+        )
+
+
 # ============================================================
 # SYSTEM PROMPT FOR GENERAL COMMANDS
 # ============================================================
@@ -280,7 +359,7 @@ You do not execute commands and must not explain your reasoning.
 Valid intents:
 OPEN_YOUTUBE, OPEN_GITHUB, OPEN_KAGGLE, OPEN_VSCODE, OPEN_SPOTIFY,
 OPEN_BRAVE, GET_TIME, SEARCH_WIKIPEDIA, REMEMBER, RECALL_MEMORY,
-HISTORY_QUERY, ADD_TASK, SHOW_TASKS, GET_NEXT_TASK, COMPLETE_TASK, DELETE_TASK,
+HISTORY_QUERY, CONVERSATION, ADD_TASK, SHOW_TASKS, GET_NEXT_TASK, COMPLETE_TASK, DELETE_TASK,
 GREETING, EXIT, CANCEL, UNKNOWN.
 
 Parameter formats:
@@ -301,8 +380,12 @@ or "Which technology did I mention?"), classify it as HISTORY_QUERY.
 Do NOT use HISTORY_QUERY for explicit saved-memory questions such as
 "What is my current project?" or "Do you remember my college?"; use RECALL_MEMORY.
 
-For all other commands, choose the closest valid intent and provide concise
-parameters.
+Classify ordinary questions, requests for advice, opinions, casual chat, and
+personal conversation as CONVERSATION. Examples include "Should I sleep now?",
+"I feel bored", and "What should I do today?".
+Use GREETING only for simple greetings such as hello or hi.
+Use UNKNOWN only when the message is genuinely unclear or cannot be classified.
+For all other commands, choose the closest valid intent and provide concise parameters.
 """.strip()
 
 
@@ -781,6 +864,11 @@ def _is_history_query(text):
     ).strip()
 
     patterns = (
+        r"^what was my (?:previous|last|earlier) message$",
+        r"^what did i (?:just )?(?:ask|tell)(?: you)?(?: earlier| before| just now)?$",
+        r"^what did i tell you (?:earlier|before|yesterday)$",
+        r"^what did i say (?:earlier|before|just now)$",
+        r"^what was the last thing i (?:said|asked|told you)$",
         r"^what did (?:we|i|you) (?:discuss|talk about|say|tell me)(?: earlier| before| yesterday)?$",
         r"^what (?:were we|was i) (?:discussing|talking about)(?: earlier| before| yesterday)?$",
         r"^what project was i discussing$",
@@ -1121,7 +1209,14 @@ def understand_command(user_query, context=None):
 
 
     # --------------------------------------------------------
-    # STEP 4: MEMORY RECALL
+    # STEP 4: CONVERSATION HISTORY
+    # --------------------------------------------------------
+
+    if _is_history_query(user_query):
+        return _empty_result("HISTORY_QUERY")
+
+    # --------------------------------------------------------
+    # STEP 5: MEMORY RECALL
     # --------------------------------------------------------
 
     recall_patterns = (
@@ -1166,12 +1261,6 @@ def understand_command(user_query, context=None):
                     },
                 }
 
-    # --------------------------------------------------------
-    # STEP 5: CONVERSATION HISTORY
-    # --------------------------------------------------------
-
-    if _is_history_query(user_query):
-        return _empty_result("HISTORY_QUERY")
 
     # --------------------------------------------------------
     # STEP 5.1: PENDING TASK FOLLOW-UP
