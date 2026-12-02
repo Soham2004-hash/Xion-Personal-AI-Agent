@@ -3,6 +3,7 @@
 # Existing memory + tasks + M5.7 conversation persistence
 # ============================================================
 
+import os
 import sqlite3
 from pathlib import Path
 from datetime import datetime
@@ -13,10 +14,15 @@ from datetime import datetime
 # ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
+
+DATA_DIR = Path(
+    os.environ.get("XION_DATA_DIR", str(BASE_DIR / "data"))
+).expanduser()
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = DATA_DIR / "xion.db"
+
 # ============================================================
 # MEMORY KEY NORMALIZATION
 # ============================================================

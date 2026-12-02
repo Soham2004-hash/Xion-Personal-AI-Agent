@@ -91,10 +91,20 @@ def _normalize_intent(data):
     if not isinstance(parameters, dict):
         parameters = {}
 
-    return {
+    result = {
         "intent": intent,
         "parameters": parameters,
     }
+
+    response = data.get("response")
+    if (
+        intent == "CONVERSATION"
+        and isinstance(response, str)
+        and response.strip()
+    ):
+        result["response"] = response.strip()
+
+    return result
 
 
 def _empty_result(intent):
@@ -231,6 +241,7 @@ def answer_from_history(user_query, conversation_history):
     try:
         response = ollama.chat(
             model=MODEL_NAME,
+            keep_alive='60m',
             messages=[
                 {
                     "role": "system",
@@ -311,6 +322,7 @@ def answer_conversation(user_query, conversation_history=None):
     try:
         response = ollama.chat(
             model=MODEL_NAME,
+            keep_alive='60m',
             messages=[
                 {
                     "role": "system",
@@ -351,8 +363,19 @@ def answer_conversation(user_query, conversation_history=None):
 SYSTEM_PROMPT = """
 You are XION, a local personal AI assistant.
 
-Understand the user's command and return ONLY valid JSON in this format:
+Understand the user's command and return ONLY valid JSON.
+
+For normal commands, use:
 {"intent": "INTENT_NAME", "parameters": {}}
+
+For CONVERSATION, include a direct answer:
+{"intent": "CONVERSATION", "parameters": {}, "response": "Your helpful answer here."}
+
+When the intent is CONVERSATION, answer the user's actual message directly.
+Be friendly, thoughtful, practical, and concise.
+Use relevant conversation context without inventing personal facts.
+For sleep, health, safety, and wellbeing questions, give sensible general guidance.
+Do not claim to have performed actions you have not performed.
 
 You do not execute commands and must not explain your reasoning.
 
@@ -1291,6 +1314,7 @@ def understand_command(user_query, context=None):
     try:
         response = ollama.chat(
             model=MODEL_NAME,
+            keep_alive='60m',
             messages=[
                 {
                     "role": "system",

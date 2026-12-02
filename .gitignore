@@ -15,3 +15,11 @@ data/*.db
 frontend/node_modules/
 frontend/dist/
 frontend_backup_before_m71/
+.venv-packaging/
+
+# Tauri generated build artifacts
+frontend/src-tauri/target/
+
+# XION generated packaging builds and test artifacts
+packaging/work*/
+packaging/dist*/

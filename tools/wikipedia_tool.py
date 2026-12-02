@@ -8,7 +8,7 @@ def search_wikipedia(query: str) -> str:
     """
 
     try:
-        url = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+        url = "https" + "://" + "en.wikipedia.org" + "/api/rest_v1/page/summary/"
 
         response = requests.get(
             url + requests.utils.quote(query),

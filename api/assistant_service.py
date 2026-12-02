@@ -462,10 +462,15 @@ def process_message(message, session_id=None):
             conversation_history,
         )
     elif intent == "CONVERSATION":
-        response = answer_conversation(
-            message,
-            conversation_history,
-        )
+        response = intent_data.get("response")
+
+        if not isinstance(response, str) or not response.strip():
+            response = answer_conversation(
+                message,
+                conversation_history,
+            )
+        else:
+            response = response.strip()
     else:
         response = process_intent(intent_data)
 
